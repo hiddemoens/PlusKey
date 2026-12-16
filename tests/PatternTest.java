@@ -54,7 +54,15 @@ public final class PatternTest {
     }
     private Runnable last() { return tasks.get(tasks.size() - 1); }
     private void down() { time += 25; event("DOWN"); }
-    private void up() { time += 25; event("UP"); }
+    private void up() {
+        int scheduled = tasks.size();
+        time += 25;
+        event("UP");
+        if (tasks.size() > scheduled) {
+            time += 30;
+            last().run();
+        }
+    }
     private void dot() { down(); up(); }
     private void hold() { down(); time += 500; last().run(); }
     private void expect(String... events) {
@@ -111,10 +119,67 @@ public final class PatternTest {
         capturing = false;
     }
 
+    private void releaseDebounce() {
+        configure(".", "-", "..");
+        down();
+        Runnable hold = last();
+        time += 490;
+        event("UP");
+        Runnable bounce = last();
+        time += 10;
+        hold.run();
+        expect();
+        time += 5;
+        event("DOWN");
+        expect("-");
+        bounce.run();
+        expect();
+        time += 25;
+        event("UP");
+        bounce = last();
+        time += 10;
+        event("DOWN");
+        bounce.run();
+        expect();
+        up();
+        expect("up");
+
+        down();
+        hold = last();
+        time += 495;
+        event("UP");
+        Runnable release = last();
+        time += 5;
+        hold.run();
+        expect();
+        time += 25;
+        release.run();
+        last().run();
+        expect(".");
+
+        down();
+        time += 25;
+        event("UP");
+        release = last();
+        time += 30;
+        event("DOWN");
+        release.run();
+        up();
+        expect("..");
+
+        down();
+        time += 25;
+        event("UP");
+        release = last();
+        key.reset();
+        release.run();
+        expect();
+    }
+
     public static void main(String[] args) {
         encoding();
         PatternTest test = new PatternTest();
-        try { test.recognition(); test.captureAndReset(); test.shortOnly(); }
+        try { test.recognition(); test.captureAndReset(); test.shortOnly(); test.releaseDebounce(); }
         finally { test.timer.shutdownNow(); }
         System.out.println("Pattern tests passed");
     }

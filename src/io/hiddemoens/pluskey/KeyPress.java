@@ -15,6 +15,7 @@ final class KeyPress {
     static final int SHORT = 1, LONG = 2, DOUBLE = 3, TRIPLE = 4;
     private static final Pattern EVENT = Pattern.compile("\\[\\s*([0-9]+(?:\\.[0-9]+)?)\\]\\s+(?:/dev/input/event[0-9]+:\\s+)?EV_KEY\\s+BTN_TRIGGER_HAPPY32\\s+(DOWN|UP|REPEAT)\\s*");
     private static final long HOLD_MS = 500;
+    private static final long RELEASE_DEBOUNCE_MS = 30;
     private final ScheduledExecutorService timer;
     private final IntConsumer dispatch;
     private final Supplier<Set<Integer>> activeGestureIds;
@@ -25,12 +26,15 @@ final class KeyPress {
     private final Set<String> patterns = new HashSet<>();
     private String pending = "";
     private ScheduledFuture<?> pendingHold;
+    private ScheduledFuture<?> pendingRelease;
     private ScheduledFuture<?> pendingClicks;
     private long pressId;
     private long clickTimerId;
     private int clickIntervalMs;
     private long lastReleaseUs;
     private long eventDownUs = -1;
+    private long eventUpUs;
+    private long releaseTimerId;
     private boolean holdRecognized;
     private boolean usesHolds;
     private boolean releaseDue;
@@ -66,6 +70,20 @@ final class KeyPress {
     }
 
     synchronized int gesture(long eventUs, int value) {
+        if (pendingRelease != null) {
+            if (value != 1) return 0;
+            long gapUs = eventUs - eventUpUs;
+            cancelReleaseTimer();
+            if (gapUs >= 0 && gapUs < RELEASE_DEBOUNCE_MS * 1000) {
+                if (!holdRecognized && pendingHold == null) {
+                    long remainingUs = HOLD_MS * 1000 - (eventUs - eventDownUs);
+                    if (remainingUs <= 0) fireHold(pressId);
+                    else scheduleHold(remainingUs);
+                }
+                return 0;
+            }
+            finishRelease(eventUpUs, 0);
+        }
         if (value == 1 && eventDownUs < 0) {
             capturePress = capturing.getAsBoolean();
             cancelClickTimer();
@@ -76,11 +94,29 @@ final class KeyPress {
             holdRecognized = false;
             if (!capturePress && pending.isEmpty()) loadPatterns();
             if (timer != null && (capturePress || usesHolds)) {
-                long id = ++pressId;
-                pendingHold = timer.schedule(() -> fireHold(id), HOLD_MS, TimeUnit.MILLISECONDS);
+                scheduleHold(HOLD_MS * 1000);
             }
         }
         if (value != 0 || eventDownUs < 0) return 0;
+        // Callers using synchronous gesture return values need the result on UP.
+        if (timer != null && activeGestureIds != null && (usesHolds || capturePress || capturing.getAsBoolean())
+                && eventUs >= eventDownUs) {
+            eventUpUs = eventUs;
+            long id = ++releaseTimerId;
+            pendingRelease = timer.schedule(() -> confirmRelease(id), RELEASE_DEBOUNCE_MS, TimeUnit.MILLISECONDS);
+            return 0;
+        }
+        return finishRelease(eventUs, 0);
+    }
+
+    private synchronized void confirmRelease(long id) {
+        if (id != releaseTimerId) return;
+        cancelReleaseTimer();
+        finishRelease(eventUpUs, RELEASE_DEBOUNCE_MS);
+    }
+
+    private int finishRelease(long eventUs, long elapsedMs) {
+        ++pressId;
         if (pendingHold != null) {
             pendingHold.cancel(false);
             pendingHold = null;
@@ -99,14 +135,21 @@ final class KeyPress {
         if (!pending.isEmpty()) {
             lastReleaseUs = eventUs;
             long id = ++clickTimerId;
-            pendingClicks = timer.schedule(() -> fireClicks(id), clickIntervalMs, TimeUnit.MILLISECONDS);
+            pendingClicks = timer.schedule(() -> fireClicks(id), Math.max(0, clickIntervalMs - elapsedMs),
+                TimeUnit.MILLISECONDS);
         }
         return result;
+    }
+
+    private void scheduleHold(long delayUs) {
+        long id = ++pressId;
+        pendingHold = timer.schedule(() -> fireHold(id), delayUs, TimeUnit.MICROSECONDS);
     }
 
     private synchronized void fireHold(long id) {
         if (id != pressId || eventDownUs < 0 || holdRecognized) return;
         pendingHold = null;
+        if (pendingRelease != null) return;
         holdRecognized = true;
         symbol('-', false, capturing.getAsBoolean());
     }
@@ -175,11 +218,20 @@ final class KeyPress {
         ++pressId;
         if (pendingHold != null) pendingHold.cancel(false);
         pendingHold = null;
+        cancelReleaseTimer();
         cancelClickTimer();
         eventDownUs = -1;
         pending = "";
         releaseDue = false;
         capturePress = false;
+    }
+
+    private void cancelReleaseTimer() {
+        ++releaseTimerId;
+        if (pendingRelease != null) {
+            pendingRelease.cancel(false);
+            pendingRelease = null;
+        }
     }
 
     private void cancelClickTimer() {
