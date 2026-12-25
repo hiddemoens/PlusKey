@@ -104,6 +104,18 @@ final class DeviceActions {
         return context().getSystemService(AudioManager.class).isMusicActive();
     }
 
+    static PowerManager.WakeLock acquirePressWakeLock() {
+        try {
+            PowerManager power = context().getSystemService(PowerManager.class);
+            PowerManager.WakeLock lock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PlusKey:buttonPress");
+            lock.acquire();
+            return lock;
+        } catch (Exception error) {
+            System.err.println("Cannot keep CPU awake during press: " + error);
+            return null;
+        }
+    }
+
     static synchronized boolean beginHold(String target) {
         try {
             if ("action:record".equals(target)) {

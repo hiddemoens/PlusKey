@@ -4,6 +4,7 @@ import android.net.LocalServerSocket;
 import android.net.LocalSocket;
 import android.net.LocalSocketAddress;
 import android.os.FileObserver;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import java.io.*;
 import java.util.EnumSet;
@@ -240,11 +241,18 @@ public final class Helper {
             });
             gestureTimer.setRemoveOnCancelPolicy(true);
             KeyPress key = new KeyPress(gestureTimer, gesture -> enqueue(gesture, false), mailbox::activeGestures,
-                mailbox::clickInterval, this::released, capture::append, () -> capture.active() != null);
+                mailbox::clickInterval, this::released, capture::append, () -> capture.active() != null,
+                this::keepAwakeForPress);
             try {
                 readKeys(device, key);
             }
-            finally { key.reset(); gestureTimer.shutdownNow(); released(); }
+            finally {
+                synchronized (key) {
+                    released();
+                    key.reset();
+                }
+                gestureTimer.shutdownNow();
+            }
             if (running) throw new IOException("Input reader stopped");
         } catch (Exception e) {
             if (running) {
@@ -320,6 +328,17 @@ public final class Helper {
             }
         }
         command("/system/bin/input", "keyevent", "KEYCODE_WAKEUP");
+    }
+
+    private Runnable keepAwakeForPress() {
+        // Suspend can produce a false button-up before a hold has been recognized.
+        PowerManager.WakeLock lock = DeviceActions.acquirePressWakeLock();
+        if (lock == null) return null;
+        return () -> {
+            // Finish any held action before allowing the phone to suspend.
+            try { actions.execute(lock::release); }
+            catch (RejectedExecutionException stopped) { lock.release(); }
+        };
     }
 
     private void released() {

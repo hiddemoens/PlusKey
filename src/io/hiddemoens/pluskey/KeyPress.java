@@ -23,11 +23,13 @@ final class KeyPress {
     private final Runnable release;
     private final Consumer<Character> captureSymbol;
     private final BooleanSupplier capturing;
+    private final Supplier<Runnable> keepAwake;
     private final Set<String> patterns = new HashSet<>();
     private String pending = "";
     private ScheduledFuture<?> pendingHold;
     private ScheduledFuture<?> pendingRelease;
     private ScheduledFuture<?> pendingClicks;
+    private Runnable releaseWakeLock;
     private long pressId;
     private long clickTimerId;
     private int clickIntervalMs;
@@ -45,11 +47,12 @@ final class KeyPress {
     }
 
     KeyPress(ScheduledExecutorService timer, IntConsumer dispatch, IntSupplier activeClickInterval) {
-        this(timer, dispatch, null, activeClickInterval, () -> {}, symbol -> {}, () -> false);
+        this(timer, dispatch, null, activeClickInterval, () -> {}, symbol -> {}, () -> false, () -> null);
     }
 
     KeyPress(ScheduledExecutorService timer, IntConsumer dispatch, Supplier<Set<Integer>> activeGestureIds,
-             IntSupplier interval, Runnable release, Consumer<Character> captureSymbol, BooleanSupplier capturing) {
+             IntSupplier interval, Runnable release, Consumer<Character> captureSymbol, BooleanSupplier capturing,
+             Supplier<Runnable> keepAwake) {
         this.timer = timer;
         this.dispatch = dispatch;
         this.activeGestureIds = activeGestureIds;
@@ -57,6 +60,7 @@ final class KeyPress {
         this.release = release;
         this.captureSymbol = captureSymbol;
         this.capturing = capturing;
+        this.keepAwake = keepAwake;
     }
 
     boolean accept(String line) { return gesture(line) == SHORT; }
@@ -95,6 +99,7 @@ final class KeyPress {
             if (!capturePress && pending.isEmpty()) loadPatterns();
             if (timer != null && (capturePress || usesHolds)) {
                 scheduleHold(HOLD_MS * 1000);
+                if (!capturePress) releaseWakeLock = keepAwake.get();
             }
         }
         if (value != 0 || eventDownUs < 0) return 0;
@@ -132,6 +137,7 @@ final class KeyPress {
             releaseDue = false;
             release.run();
         }
+        allowSleep();
         if (!pending.isEmpty()) {
             lastReleaseUs = eventUs;
             long id = ++clickTimerId;
@@ -224,6 +230,14 @@ final class KeyPress {
         pending = "";
         releaseDue = false;
         capturePress = false;
+        allowSleep();
+    }
+
+    private void allowSleep() {
+        if (releaseWakeLock != null) {
+            releaseWakeLock.run();
+            releaseWakeLock = null;
+        }
     }
 
     private void cancelReleaseTimer() {

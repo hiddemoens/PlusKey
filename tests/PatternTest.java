@@ -44,8 +44,12 @@ public final class PatternTest {
         }
     };
     private boolean capturing;
+    private int wakeLocks;
     private final KeyPress key = new KeyPress(timer, id -> log.add(GesturePatterns.text(id)), () -> active,
-        () -> 200, () -> log.add("up"), symbol -> log.add("capture:" + symbol), () -> capturing);
+        () -> 200, () -> log.add("up"), symbol -> log.add("capture:" + symbol), () -> capturing, () -> {
+            wakeLocks++;
+            return () -> wakeLocks--;
+        });
     private int time = 1000;
 
     private void event(String value) {
@@ -176,10 +180,40 @@ public final class PatternTest {
         expect();
     }
 
+    private void keepAwakeFromButtonDown() {
+        configure(".", "-");
+        down();
+        Runnable hold = last();
+        check(wakeLocks == 1, "keep awake before recognizing hold");
+        time += 300;
+        event("UP");
+        check(wakeLocks == 1, "keep awake during release debounce");
+        Runnable bouncedRelease = last();
+        time += 10;
+        event("DOWN");
+        bouncedRelease.run();
+        check(wakeLocks == 1, "bounce preserves the existing wake lock");
+        time += 190;
+        hold.run();
+        expect("-");
+        up();
+        expect("up");
+        check(wakeLocks == 0, "confirmed release ends the wake lock");
+
+        down();
+        key.reset();
+        check(wakeLocks == 0, "reader reset ends the wake lock");
+        configure(".");
+        down();
+        check(wakeLocks == 0, "short-only presses do not acquire a wake lock");
+        up();
+        expect(".");
+    }
+
     public static void main(String[] args) {
         encoding();
         PatternTest test = new PatternTest();
-        try { test.recognition(); test.captureAndReset(); test.shortOnly(); test.releaseDebounce(); }
+        try { test.recognition(); test.captureAndReset(); test.shortOnly(); test.releaseDebounce(); test.keepAwakeFromButtonDown(); }
         finally { test.timer.shutdownNow(); }
         System.out.println("Pattern tests passed");
     }
